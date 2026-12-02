@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check Prisma migration SQL against the lock and unsafe-DDL rules.
 
-    migration-lock-check.py [--since YYYYMMDDHHMMSS] [--strict-constraints] [--require-begin] <migration.sql>... | -
+    migration-lock-check.py [--since YYYYMMDDHHMMSS] [--strict-constraints] [--require-begin]
+                            [--chain-dir DIR --chain-before NAME] <migration.sql>... | -
 
 1. A statement that takes a heavy lock (ALTER TABLE, DROP, a plain CREATE INDEX)
    on a table that already exists must come after a lock_timeout. Prisma sends a
@@ -28,6 +29,12 @@
    Postgres scans the whole table under ACCESS EXCLUSIVE to prove no NULL is
    present. Add a `CHECK (col IS NOT NULL) NOT VALID`, `VALIDATE CONSTRAINT` it
    in a later migration, then `SET NOT NULL` (Postgres 12+ skips the scan).
+   That last step is accepted once a matching `ADD CONSTRAINT x CHECK (col IS NOT
+   NULL)` and a later `VALIDATE CONSTRAINT x` on the same table precede it (and `x`
+   was not dropped since), in this file or in an earlier migration of the same
+   directory. The earlier migrations are read from the file's own directory; for
+   `-` pass `--chain-dir <migrations dir> --chain-before <this migration's dir
+   name>`. Without either, only this file's own statements count.
 5. `ALTER TYPE ... ADD VALUE 'x'` where `'x'` is also used in the same
    migration. A new enum value cannot be used in the transaction that adds it
    (`unsafe use of new value`).
@@ -72,6 +79,13 @@ GENERATED = re.compile(r"\bGENERATED\b", re.I)
 ADD_CONSTRAINT = re.compile(r"^ADD\s+(CONSTRAINT\s+\S+\s+)?(CHECK|FOREIGN\s+KEY)\b", re.I)
 NOT_VALID = re.compile(r"\bNOT\s+VALID\b", re.I)
 ADD_VALUE = re.compile(r"\bALTER\s+TYPE\s+\S+\s+ADD\s+VALUE\s+(?:IF\s+NOT\s+EXISTS\s+)?('(?:[^']|'')*')[^;]*;?", re.I)
+CHECK_NOT_NULL = re.compile(
+    r"^ADD\s+CONSTRAINT\s+(\S+)\s+CHECK\s*\(\s*\(?\s*(\S+?)\s+IS\s+NOT\s+NULL\s*\)?\s*\)", re.I
+)
+VALIDATE_CONSTRAINT = re.compile(r"^VALIDATE\s+CONSTRAINT\s+(\S+)", re.I)
+DROP_CONSTRAINT = re.compile(r"^DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(\S+)", re.I)
+SET_NOT_NULL = re.compile(r"^ALTER\s+(?:COLUMN\s+)?(\S+)\s+SET\s+NOT\s+NULL\b", re.I)
+MIGRATION_DIR = re.compile(r"^\d{14}_")
 TIMESTAMP_DIR = re.compile(r"(?:^|/)(\d{14})_[^/]*/[^/]*$")
 
 
@@ -164,20 +178,61 @@ def not_null_without_default(stmts: list[str], created: set[str]) -> list[str]:
     return found
 
 
-def set_not_null(stmts: list[str], created: set[str]) -> list[str]:
+def ident(raw: str) -> str:
+    return raw.strip('"')
+
+
+def track_not_null_checks(stmts: list[str], state: dict) -> None:
+    """Record `CHECK (col IS NOT NULL)` constraints and whether each is validated, in order."""
+    for stmt in stmts:
+        m = ALTER_TARGET.match(stmt)
+        if not m:
+            continue
+        table = table_name(m.group(3))
+        for clause in top_level_commas(stmt[m.end():]):
+            if c := CHECK_NOT_NULL.match(clause):
+                # An ADD ... NOT VALID is pending; a plain ADD validated itself.
+                state[(table, ident(c.group(1)))] = (ident(c.group(2)), not NOT_VALID.search(clause))
+            elif c := VALIDATE_CONSTRAINT.match(clause):
+                key = (table, ident(c.group(1)))
+                if key in state:
+                    state[key] = (state[key][0], True)
+            elif c := DROP_CONSTRAINT.match(clause):
+                state.pop((table, ident(c.group(1))), None)
+
+
+def set_not_null(stmts: list[str], created: set[str], prior_stmts=None) -> list[str]:
+    """`prior_stmts` is a callable returning the statements of the earlier migrations."""
     found = []
+    state: dict = {}
+    loaded = False
     for stmt in stmts:
         m = ALTER_TARGET.match(stmt)
         if not m or table_name(m.group(3)) in created:
             continue
+        table = table_name(m.group(3))
         for clause in top_level_commas(stmt[m.end():]):
-            if re.match(r"^ALTER\s+(COLUMN\s+)?\S+\s+SET\s+NOT\s+NULL\b", clause, re.I):
-                found.append(
-                    f"`{clause[:80]}` sets NOT NULL on a column of an existing table. Postgres "
-                    "scans the whole table under ACCESS EXCLUSIVE to prove no NULL is present. "
-                    "Add `CHECK (col IS NOT NULL) NOT VALID`, VALIDATE it in a later migration, "
-                    "then SET NOT NULL (Postgres 12+ skips the scan)."
-                )
+            nn = SET_NOT_NULL.match(clause)
+            if not nn:
+                track_not_null_checks([f"ALTER TABLE {table} {clause}"], state)
+                continue
+            if not loaded:
+                loaded = True
+                prior = {}
+                if prior_stmts:
+                    track_not_null_checks(prior_stmts(), prior)
+                prior.update(state)
+                state = prior
+            col = ident(nn.group(1))
+            if any(t == table and c == col and valid for (t, _), (c, valid) in state.items()):
+                continue
+            found.append(
+                f"`{clause[:80]}` sets NOT NULL on a column of an existing table. Postgres "
+                "scans the whole table under ACCESS EXCLUSIVE to prove no NULL is present. "
+                "Add `CHECK (col IS NOT NULL) NOT VALID`, VALIDATE it in a later migration, "
+                "then SET NOT NULL (Postgres 12+ skips the scan); that SET NOT NULL is "
+                "accepted once the validated CHECK precedes it."
+            )
     return found
 
 
@@ -212,7 +267,9 @@ def enum_value_used_in_same_migration(sql: str) -> list[str]:
     return found
 
 
-def violations(sql: str, strict_constraints: bool = False, require_begin: bool = False) -> list[str]:
+def violations(
+    sql: str, strict_constraints: bool = False, require_begin: bool = False, prior_stmts=None
+) -> list[str]:
     stmts = statements(sql)
     if any(CONCURRENT.match(s) for s in stmts):
         found = []
@@ -229,7 +286,7 @@ def violations(sql: str, strict_constraints: bool = False, require_begin: bool =
     found = (
         lock_timeout_violations(stmts, created, require_begin)
         + not_null_without_default(stmts, created)
-        + set_not_null(stmts, created)
+        + set_not_null(stmts, created, prior_stmts)
         + enum_value_used_in_same_migration(sql)
     )
     if strict_constraints:
@@ -281,40 +338,71 @@ def lock_timeout_violations(
     return []
 
 
+def earlier_statements(chain_dir: str, before: str):
+    """The statements of every migration in `chain_dir` that sorts before `before`, in order."""
+
+    def load() -> list[str]:
+        out: list[str] = []
+        try:
+            names = sorted(n for n in os.listdir(chain_dir) if MIGRATION_DIR.match(n) and n < before)
+        except OSError:
+            return out
+        for name in names:
+            try:
+                with open(os.path.join(chain_dir, name, "migration.sql"), encoding="utf-8") as f:
+                    out += statements(f.read())
+            except OSError:
+                continue
+        return out
+
+    return load
+
+
 def main(argv: list[str]) -> int:
     since, strict, require_begin = None, False, False
-    while argv and argv[0] in ("--strict-constraints", "--require-begin"):
-        if argv[0] == "--strict-constraints":
+    chain_dir = chain_before = None
+    paths: list[str] = []
+    while argv:
+        arg, argv = argv[0], argv[1:]
+        if arg == "--strict-constraints":
             strict = True
-        else:
+        elif arg == "--require-begin":
             require_begin = True
-        argv = argv[1:]
-    if len(argv) >= 2 and argv[0] == "--since":
-        since, argv = argv[1], argv[2:]
-        if not re.fullmatch(r"\d{14}", since):
-            print("--since takes a 14-digit migration timestamp", file=sys.stderr)
-            return 2
-    while argv and argv[0] in ("--strict-constraints", "--require-begin"):
-        if argv[0] == "--strict-constraints":
-            strict = True
+        elif arg in ("--since", "--chain-dir", "--chain-before") and argv:
+            value, argv = argv[0], argv[1:]
+            if arg == "--since":
+                since = value
+                if not re.fullmatch(r"\d{14}", since):
+                    print("--since takes a 14-digit migration timestamp", file=sys.stderr)
+                    return 2
+            elif arg == "--chain-dir":
+                chain_dir = value
+            else:
+                chain_before = value
         else:
-            require_begin = True
-        argv = argv[1:]
-    if not argv:
+            paths.append(arg)
+    if not paths:
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
 
     bad = 0
-    for path in argv:
+    for path in paths:
+        prior = None
         if path == "-":
             sql, label = sys.stdin.read(), "migration"
+            if chain_dir and chain_before:
+                prior = earlier_statements(chain_dir, chain_before)
         else:
-            m = TIMESTAMP_DIR.search(os.path.abspath(path))
+            absolute = os.path.abspath(path)
+            m = TIMESTAMP_DIR.search(absolute)
             if since and m and m.group(1) < since:
                 continue
+            if m:
+                own = os.path.dirname(absolute)
+                prior = earlier_statements(os.path.dirname(own), os.path.basename(own))
             with open(path, encoding="utf-8") as f:
                 sql, label = f.read(), path
-        for v in violations(sql, strict, require_begin):
+        for v in violations(sql, strict, require_begin, prior):
             print(f"{label}: {v}", file=sys.stderr)
             bad = 1
     return bad
