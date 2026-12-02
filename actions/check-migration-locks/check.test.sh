@@ -92,6 +92,38 @@ t 0 "$LT ALTER TABLE \"User\" ALTER COLUMN \"x\" DROP NOT NULL;"
 t 0 "$LT ALTER TABLE \"User\" ALTER COLUMN \"x\" SET DEFAULT 1;"
 t 0 'CREATE TABLE "W" ("id" TEXT); ALTER TABLE "W" ALTER COLUMN "id" SET NOT NULL;'
 
+# ...unless a validated CHECK (col IS NOT NULL) on the same table precedes it: Postgres 12+
+# proves the column non-null from the constraint and skips the scan.
+ADDCK="$LT ALTER TABLE \"User\" ADD CONSTRAINT \"c\" CHECK (\"x\" IS NOT NULL) NOT VALID;"
+VAL="ALTER TABLE \"User\" VALIDATE CONSTRAINT \"c\";"
+SNN="ALTER TABLE \"User\" ALTER COLUMN \"x\" SET NOT NULL;"
+t 0 "$ADDCK $VAL $SNN"
+t 1 "$ADDCK $SNN"
+t 1 "$SNN $ADDCK $VAL"
+t 1 "$ADDCK $VAL ALTER TABLE \"User\" ALTER COLUMN \"y\" SET NOT NULL;"
+t 1 "$ADDCK $VAL ALTER TABLE \"Other\" ALTER COLUMN \"x\" SET NOT NULL;"
+t 1 "$ADDCK $VAL ALTER TABLE \"User\" DROP CONSTRAINT \"c\"; $SNN"
+t 1 "$LT ALTER TABLE \"User\" ADD CONSTRAINT \"c\" CHECK (\"x\" > 0) NOT VALID; $VAL $SNN"
+t 0 "$LT ALTER TABLE \"User\" ADD CONSTRAINT \"c\" CHECK ((\"x\" IS NOT NULL)) NOT VALID; $VAL $SNN"
+# The VALIDATE can sit in an earlier migration of the same directory.
+CH="$TMP/chain/prisma/migrations"
+mkdir -p "$CH/20260101093722_add_check" "$CH/20260102093722_validate" "$CH/20260103093722_set" "$CH/20260104093722_later"
+printf '%s' "$ADDCK" >"$CH/20260101093722_add_check/migration.sql"
+printf '%s' "$VAL" >"$CH/20260102093722_validate/migration.sql"
+printf '%s' "$LT $SNN" >"$CH/20260103093722_set/migration.sql"
+printf '%s' "$LT $SNN" >"$CH/20260104093722_later/migration.sql"
+c() {
+  local want="$1" sql="$2" got; shift 2
+  printf '%s' "$sql" | python3 "$CHECK" "$@" - >/dev/null 2>&1
+  got=$?
+  [ "$got" = "$want" ] || { echo "FAIL (chain): want $want got $got for: $sql"; fail=1; }
+}
+c 0 "$LT $SNN" --chain-dir "$CH" --chain-before 20260103093722_set
+c 1 "$LT $SNN" --chain-dir "$CH" --chain-before 20260102093722_validate
+c 1 "$LT $SNN"
+python3 "$CHECK" "$CH/20260103093722_set/migration.sql" >/dev/null 2>&1; [ $? = 0 ] || { echo "FAIL: a file path does not read its earlier migrations"; fail=1; }
+python3 "$CHECK" "$CH/20260101093722_add_check/migration.sql" >/dev/null 2>&1; [ $? = 0 ] || { echo "FAIL: file check"; fail=1; }
+
 # An enum value cannot be used in the transaction that adds it.
 t 1 "ALTER TYPE \"Role\" ADD VALUE 'ADMIN'; UPDATE \"User\" SET \"role\" = 'ADMIN';"
 t 1 "ALTER TYPE \"Role\" ADD VALUE IF NOT EXISTS 'ADMIN'; CREATE TABLE \"W\" (\"r\" \"Role\" DEFAULT 'ADMIN');"
