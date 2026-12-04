@@ -54,6 +54,7 @@ const BRANCHY = /^(main|master|develop|dev|HEAD)$/;
 const MAJOR = /^v?(\d+)(?:\.\d+)*$/;
 const USES = /^\s*(?:-\s*)?uses:\s*(\S+)/;
 const ORG = 'GarrettMakesItLLC';
+const UNQUOTED_HEX = /^\s*(?:-\s*)?[\w.-]+:\s+0x[0-9A-Fa-f]+\s*(?:#.*)?$/;
 
 /**
  * @typedef {{ file: string, line: number, uses: string, reason: string }} Violation
@@ -180,6 +181,19 @@ function checkMajorSkew(files) {
 }
 
 /**
+ * An unquoted `0x…` value makes GitHub reject the whole workflow file: no
+ * jobs run, the run is named by the file path, and actionlint passes (#124).
+ * @returns {Array<{ file: string, line: number }>}
+ */
+function checkUnquotedHex(files) {
+  return files.flatMap(({ file, text }) =>
+    text
+      .split('\n')
+      .flatMap((raw, index) => (UNQUOTED_HEX.test(raw) ? [{ file, line: index + 1 }] : [])),
+  );
+}
+
+/**
  * Every `.yml`/`.yaml` under `dir`, RECURSIVELY.
  *
  * A flat read is correct for `.github/workflows`, where the files sit
@@ -249,6 +263,13 @@ function main() {
     console.error('Then write it as `owner/repo@<sha> # <tag>`.\n');
   }
 
+  const hex = checkUnquotedHex(files);
+  if (hex.length > 0) {
+    failed = true;
+    console.error('Unquoted 0x value: GitHub rejects the whole workflow file. Quote it:');
+    for (const { file, line } of hex) console.error(`  ${file}:${line}`);
+  }
+
   if (enforceSingleMajor) {
     const skewed = checkMajorSkew(files);
     if (skewed.length > 0) {
@@ -273,4 +294,4 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   main();
 }
 
-export { checkPins, checkMajorSkew, parseUses, usesLines, readWorkflowDir };
+export { checkPins, checkMajorSkew, checkUnquotedHex, parseUses, usesLines, readWorkflowDir };

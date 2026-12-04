@@ -270,6 +270,21 @@ jobs:
           fi
           echo "ok — nested-only fixture correctly failed"
 
+      # Only an unquoted hex value is wrong here, so the failure is that rule's.
+      - name: Unquoted-hex fixture must fail
+        id: hex
+        continue-on-error: true
+        uses: ./actions/check-action-pins
+        with:
+          workflow-dir: .github/fixtures/check-action-pins/unquoted-hex
+
+      - name: Assert the unquoted-hex fixture failed
+        run: |
+          if [ "${{ steps.hex.outcome }}" != "failure" ]; then
+            echo "::error::check-action-pins passed an unquoted 0x value"
+            exit 1
+          fi
+
       # THIS REPO'S OWN REFERENCES, not just the fixtures.
       #
       # The action existed, was fixture-tested, and had never been pointed at

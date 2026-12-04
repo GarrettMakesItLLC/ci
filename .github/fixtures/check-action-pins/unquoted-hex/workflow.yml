@@ -1,0 +1,5 @@
+name: unquoted hex
+on: workflow_dispatch
+env:
+  SITE_KEY: 0x4AAAAAAA
+jobs: {}
