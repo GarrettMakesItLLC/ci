@@ -1,10 +1,10 @@
 name: Post-deploy probe
 
-# Shared post-deploy availability monitor (#63). Five products each hand-wrote
+# Shared post-deploy availability monitor (#63). Several products hand-wrote
 # this shape — probe a URL set, assert status/headers/body, file an issue on
-# failure — as bespoke Node scripts or inline bash: NetWorthy's
-# public-availability.yml (status + a forbidden SSO-wall substring) and
-# post-deploy-smoke.yml (bare /health status), a live-headers.yml
+# failure — as bespoke Node scripts or inline bash: a public-availability
+# check (status + a forbidden SSO-wall substring), a bare /health status
+# smoke, a live-headers.yml
 # (required/contains header assertions against a deployed CSP), and the
 # status-check halves of AdventureOS's post-deploy-smoke.yml and
 # RedThreadEvents's deploy-verify.yml. What's genuinely identical across all

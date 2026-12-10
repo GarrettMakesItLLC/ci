@@ -407,7 +407,7 @@ Each `probes` entry: `url` (required), `method` (default `GET`), `expected_statu
 `headers` (request headers to send), `expect_headers_present` (response header names that must
 appear), `expect_headers_contain` (response header name -> substring its value must contain),
 `body_contains` / `body_not_contains` (a substring the response body must, or must not, contain — the
-latter is how NetWorthy's SSO-wall detection maps onto this). A failing entry retries
+latter is how an SSO-wall detection maps onto this). A failing entry retries
 `retries` times (default 3), `retry-delay-seconds` apart (default 10), to ride out a deploy's rollout
 window before counting as failed.
 
@@ -657,15 +657,16 @@ Every release also gets an **immutable** `v1.N.M` (`scripts/next-release-tag.sh`
 last one bumps the minor, anything else the patch). The repo's `Immutable release tags` tag ruleset refuses
 any update or deletion of `v1.*.*`, so a pinned version means the same code forever.
 
-### The canary: NetWorthy
+### The canary: RedThreadEvents
 
-NetWorthy consumes more of this repo than any other product — `setup-node-workspace`, `e2e-test`,
-`pr-title-lint`, `ci-success`, `post-deploy-probe`, `release-cut` and `issue-status-clear` — so it is
-the one that finds a bad release first, and it has no traffic that a red check would cost.
+RedThreadEvents consumes a broad slice of this repo — `setup-node-workspace`, `e2e-test`, the
+`check-*` guards, `pr-title-lint`, `pr-body-lint`, `ci-success`, `file-failure-issue` and
+`issue-status-clear` — so it is where a candidate is proven.
 
-1. **Before merging** a change to `actions/` or `.github/workflows/`, open a NetWorthy PR pinning the
-   candidate commit SHA and let its CI run. Green there is what authorizes the merge here.
-2. Merging moves `v1` for every other consumer and cuts the next `v1.N.M`.
-3. NetWorthy then pins that `v1.N.M` — never `@v1` — so between releases it runs an exact version.
+1. **Before merging** a change to `actions/` or `.github/workflows/`, open a RedThreadEvents PR
+   pinning the candidate commit SHA and let its CI run. For a piece it does not consume, use a
+   consumer that does.
+2. Merging moves `v1` for every consumer and cuts the next `v1.N.M`.
 
-The other products pin `@v1`.
+Where no consumer can run the candidate, the merge commit carries `[no-release]` and the release is
+recorded as owed in `.claude/owed-verdicts.json`.

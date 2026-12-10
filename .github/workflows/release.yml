@@ -123,8 +123,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # `v1` moves; this does not. Each release also gets an immutable
-      # `v1.N.M`, which the canary consumer (NetWorthy) pins so it runs an exact
-      # version rather than whatever `v1` points at today. The tag ruleset
+      # `v1.N.M`, which a consumer can pin to run an exact version rather than
+      # whatever `v1` points at today. The tag ruleset
       # "Immutable release tags" refuses any update or deletion of `v1.*.*`,
       # and creating a ref that already exists fails, so a re-run cannot
       # repoint one.
