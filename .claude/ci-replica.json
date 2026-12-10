@@ -123,6 +123,12 @@
       ]
     },
     {
+      "name": "e2e-test-apt-retry-fixture",
+      "local": false,
+      "localReason": "needs root apt-get and the dpkg lock of a disposable runner; the retry logic runs locally against stubs in scripts/e2e-test-apt-retry.test.sh (job `lint`)",
+      "commands": []
+    },
+    {
       "name": "post-deploy-probe-fixtures",
       "local": false,
       "localReason": "probe-fixture-good/bad call the reusable workflow post-deploy-probe.yml, which only a runner executes; owed as `self-check-on-actions` in .claude/owed-verdicts.json",

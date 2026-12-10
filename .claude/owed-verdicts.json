@@ -32,6 +32,20 @@
         "sha": "main@4d03556378e6",
         "result": "green: v1 == main, and a consumer's issue-status-clear.yml@v1 run succeeded against it"
       }
+    },
+    {
+      "id": "v1-release-2026-12",
+      "verdict": "The Release run that moves v1 over the #127/#128 changes, after a consumer PR has run e2e-test at main's SHA.",
+      "why": "Merged with [no-release] while every private consumer's Actions refused jobs for billing, so no consumer could run the candidate.",
+      "owedFor": [
+        "#127",
+        "#128"
+      ],
+      "howToPay": "Point a RedThreadEvents PR's workflow at main's SHA and let its CI run; once green, run Release. Record both run URLs.",
+      "window": {
+        "from": "2026-12-10T00:00:00Z",
+        "issue": "GarrettMakesItLLC/ci#127"
+      }
     }
   ]
 }

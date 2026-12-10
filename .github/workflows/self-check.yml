@@ -638,6 +638,45 @@ jobs:
           fi
           echo "v1 covers every workflow and action on main."
 
+  # e2e-test's install-deps retry, through the real action.yml with a real root
+  # apt-get holding the dpkg lock. The stub `npx` stands in for Playwright: its
+  # first attempt leaves an apt-get that ignores SIGTERM, as an orphan does, and
+  # the second succeeds only if that lock was freed.
+  e2e-test-apt-retry-fixture:
+    name: e2e-test frees the dpkg lock before retrying
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      APT_ATTEMPT_SECONDS: '60'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Stand up a project and a stub Playwright
+        run: |
+          set -euo pipefail
+          echo '{"packages":{"node_modules/@playwright/test":{"version":"0.0.0-fixture"}}}' > package-lock.json
+          sudo apt-get update
+          mkdir -p "$RUNNER_TEMP/stub"
+          cat > "$RUNNER_TEMP/stub/npx" <<'STUB'
+          #!/usr/bin/env bash
+          [ "$2" = install-deps ] || exit 0
+          if [ ! -f "$RUNNER_TEMP/first-attempt" ]; then
+            touch "$RUNNER_TEMP/first-attempt"
+            sudo sh -c "trap '' TERM; apt-get install -y --reinstall -o DPkg::Pre-Invoke::='sleep 600' hostname"
+          else
+            sudo apt-get install -y --reinstall hostname && touch "$RUNNER_TEMP/second-attempt-ok"
+          fi
+          STUB
+          chmod +x "$RUNNER_TEMP/stub/npx"
+          echo "$RUNNER_TEMP/stub" >> "$GITHUB_PATH"
+
+      - uses: ./actions/e2e-test
+        with:
+          install-only: 'true'
+
+      - name: The retry ran apt-get against a free lock
+        run: test -f "$RUNNER_TEMP/second-attempt-ok"
+
   ci-success-dogfood:
     name: ci-success behaves
     # `ci-success` is the one required status check in every consumer repo, and
@@ -739,7 +778,7 @@ jobs:
   ci-success:
     name: CI Success
     if: always() && github.event_name == 'pull_request'
-    needs: [lint, probe-fixture-check, file-failure-issue-fixture, check-action-pins-fixture, check-migration-locks-fixture, check-dependency-licenses-fixture, check-required-checks-fixture, cwv-judge-fixtures, ci-success-dogfood, pr-body-lint-fixtures, deploy-target-fixtures]
+    needs: [lint, probe-fixture-check, file-failure-issue-fixture, check-action-pins-fixture, check-migration-locks-fixture, check-dependency-licenses-fixture, check-required-checks-fixture, cwv-judge-fixtures, e2e-test-apt-retry-fixture, ci-success-dogfood, pr-body-lint-fixtures, deploy-target-fixtures]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -52,8 +52,8 @@ The consumers are the integration tests; the unit cases for the node-backed acti
 ~/dotclaude/bin/ci-replica.sh           # self-check's jobs, locally, per .claude/ci-replica.json
 ```
 
-Validate against the canary consumer, NetWorthy (README § Releasing), by pointing its workflow at
-the commit SHA in a PR and letting its CI run. A tag moved on an unproven commit breaks four repos simultaneously, so that
+Validate against the canary consumer, RedThreadEvents (README § Releasing), by pointing its workflow
+at the commit SHA in a PR and letting its CI run. A tag moved on an unproven commit breaks four repos simultaneously, so that
 validation belongs **before the merge** — merging is what releases now, and there is no gap
 afterwards in which to have second thoughts.
 
@@ -65,8 +65,9 @@ The replica runs self-check's fixture jobs through each composite action's real 
 `scripts/run-composite.py`. It cannot run a reusable workflow, so the post-deploy-probe fixtures are
 NOT-RUN.
 
-**A window merge carries `[no-release]` in its merge commit.** No consumer CI can validate it before
-the merge, so it must not move `v1` on the first push after Actions returns. It ships when the
+**A window merge carries `[no-release]` in its merge commit**, and so does any merge made while no
+consumer can run it (private consumers can be billing-halted while this public repo's CI runs). No
+consumer CI can validate it before the merge, so it must not move `v1` on the first push after Actions returns. It ships when the
 `v1-release` item in `.claude/owed-verdicts.json` is paid: a consumer runs the SHA, then Release runs
 by hand. Pay that item before merging anything else once Actions is back, because the next ordinary
 merge moves `v1` over every window change at once.

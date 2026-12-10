@@ -133,11 +133,8 @@ runs:
         done
 
     # The browser binaries are cached a step above; the apt packages
-    # `install-deps` downloads were not, so every run re-fetched them from
-    # azure.archive.ubuntu.com. NetWorthy PR #790 timed out at its 20-minute
-    # cap four times in a row (~20m17s each) with apt still downloading — not a
-    # hang, just a slow mirror, and every repo on this path paid the same cost
-    # on every run (#49).
+    # `install-deps` downloads need their own cache, or every run re-fetches them
+    # and a slow mirror runs the job into its cap (#49).
     #
     # A STALE CACHE IS STILL CORRECT, which is what makes a coarse key safe
     # here: the cache only lets apt skip a DOWNLOAD. Anything missing, or
@@ -173,6 +170,13 @@ runs:
     # apt-get against a stalled mirror can hang past the job's own timeout with
     # no signal why (#47) — a per-attempt timeout turns that into a fast, clearly
     # labeled failure, and a retry absorbs the transient mirror flake outright.
+    #
+    # `timeout` runs as the runner user, so the root apt-get Playwright started
+    # through sudo can outlive it and keep the dpkg lock, failing every retry.
+    # Before retrying, end (as root) the apt/dpkg processes that appeared during
+    # this step — never one that was already running — and finish any package
+    # dpkg was interrupted on. APT_ATTEMPT_SECONDS exists for self-check's
+    # fixture.
     - name: Install Playwright OS dependencies
       if: inputs.install-deps == 'true'
       shell: bash
@@ -191,13 +195,33 @@ runs:
             npx playwright install-deps $BROWSERS
           fi
         }
+        apt_pids() { pgrep -x 'apt-get|apt|dpkg' || true; }
+        before="$(apt_pids)"
+        new_apt_pids() {
+          local pid
+          for pid in $(apt_pids); do
+            grep -qx "$pid" <<<"$before" || echo "$pid"
+          done
+        }
+        end_orphaned_apt() {
+          local pids signal
+          for signal in TERM KILL; do
+            pids="$(new_apt_pids)"
+            [ -n "$pids" ] || break
+            echo "ending apt/dpkg left by the failed attempt (SIG$signal): $(echo $pids)"
+            sudo kill -s "$signal" $pids 2>/dev/null || true
+            sleep 5
+          done
+          sudo timeout 120 dpkg --configure -a || echo "::warning title=dpkg --configure -a failed::retrying anyway"
+        }
         attempt=1
-        until timeout 300 bash -c "$(declare -f install); install"; do
+        until timeout "${APT_ATTEMPT_SECONDS:-300}" bash -c "$(declare -f install); install"; do
           if [ "$attempt" -ge 3 ]; then
             echo "::error title=Playwright install-deps failed::timed out or failed after $attempt attempts (5m each)"
             exit 1
           fi
           echo "::warning title=Playwright install-deps attempt $attempt failed or timed out::retrying"
+          end_orphaned_apt
           attempt=$((attempt + 1))
           sleep $((attempt * 10))
         done

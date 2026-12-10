@@ -14,3 +14,4 @@ node --test \
   actions/release-cut-gate/gate.test.mjs
 bash actions/check-migration-locks/check.test.sh
 bash scripts/e2e-test-install-only.test.sh
+bash scripts/e2e-test-apt-retry.test.sh

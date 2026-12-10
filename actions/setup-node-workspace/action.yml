@@ -7,7 +7,7 @@ inputs:
   node-version:
     description: Node major to install.
     required: false
-    default: '20'
+    default: '24'
   package-manager:
     description: npm or pnpm.
     required: false
