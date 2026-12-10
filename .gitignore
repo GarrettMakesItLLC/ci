@@ -1,3 +1,7 @@
 .ci-replica/
 actions/cwv-measure/node_modules/
 actions/cwv-measure/package-lock.json
+
+# Claude Code local state
+.claude/worktrees/
+.claude/settings.local.json
