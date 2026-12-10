@@ -19,7 +19,8 @@
         "bash scripts/check-dependency-inventory-fixtures.sh",
         "bash scripts/next-release-tag.test.sh",
         "bash scripts/run-composite.test.sh",
-        "bash scripts/shared-actions.test.sh"
+        "bash scripts/shared-actions.test.sh",
+        "bash scripts/reusable-workflows.test.sh"
       ]
     },
     {

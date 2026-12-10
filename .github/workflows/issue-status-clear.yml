@@ -1,17 +1,29 @@
-name: Clear status label on issue close
+name: Clear status labels from closed issues
 
 # A closed issue must carry no `status:*` label — done is expressed by the closed
 # state, and a leftover `status:in-review` reads as live work on something that
 # shipped weeks ago. Auto-close via `Closes #N` strips nothing by itself, so the
-# invariant holds here by construction rather than by periodic sweep.
+# invariant holds here by construction.
+#
+# The caller's trigger picks the path:
+#
+# - `issues: closed` clears the one issue that closed, at once.
+# - `schedule` / `workflow_dispatch` sweeps every closed issue, for a repo that
+#   closes often enough that a billed runner minute per close costs more than a
+#   stale label for the length of the cron interval.
 #
 # Called as:
 #
 #   clear-status:
+#     permissions:
+#       issues: write
 #     uses: GarrettMakesItLLC/ci/.github/workflows/issue-status-clear.yml@v1
 
 on:
   workflow_call:
+  # This repo's own issues.
+  issues:
+    types: [closed]
 
 permissions:
   issues: write
@@ -45,3 +57,53 @@ jobs:
                 if (error.status !== 404) throw error;
               }
             }
+
+  # Reads the REST issues list per label rather than the search API: search is an
+  # eventually-consistent index, and a label that was just added may not be in it.
+  sweep:
+    name: Sweep closed issues
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Remove status:* labels from every closed issue carrying one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # The label set is read, not listed here, so a new `status:*` label is
+          # swept the day it is created.
+          raw=$(gh api --paginate "repos/$REPO/labels?per_page=100" \
+            --jq '.[].name | select(startswith("status:"))')
+          if [ -z "$raw" ]; then
+            echo "::error title=No status labels found::The label list returned no status:* labels, so this sweep would clear nothing. The API read failed or the taxonomy changed."
+            exit 1
+          fi
+          mapfile -t labels <<<"$raw"
+
+          cleared=0
+          for label in "${labels[@]}"; do
+            encoded=$(jq -rn --arg l "$label" '$l | @uri')
+            # Pull requests are issues to this endpoint; only issues are swept.
+            # Captured, not streamed through a process substitution, so a failed
+            # read fails the step instead of reading as "nothing to clear".
+            numbers=$(gh api --paginate \
+              "repos/$REPO/issues?state=closed&labels=$encoded&per_page=100" \
+              --jq '.[] | select(.pull_request == null) | .number')
+            for n in $numbers; do
+              # 404 means someone removed it between the read and now, which is
+              # the desired end state rather than a failure.
+              if out=$(gh api -X DELETE "repos/$REPO/issues/$n/labels/$encoded" 2>&1); then
+                echo "#$n: removed $label"
+                cleared=$((cleared + 1))
+              elif grep -q 'HTTP 404' <<<"$out"; then
+                echo "#$n: $label already gone"
+              else
+                echo "::error title=Could not clear $label from #$n::$out"
+                exit 1
+              fi
+            done
+          done
+          echo "cleared $cleared status label(s) from closed issues"

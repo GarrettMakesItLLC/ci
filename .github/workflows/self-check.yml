@@ -82,6 +82,11 @@ jobs:
       - name: shared action unit cases
         run: bash scripts/shared-actions.test.sh
 
+      # The sweep, the reconciler and renovate's config gate run only on events
+      # a pull_request here never raises.
+      - name: reusable workflow run blocks
+        run: bash scripts/reusable-workflows.test.sh
+
   # Proves post-deploy-probe.yml's failure path actually fires, not just that
   # it parses. actionlint (above) catches a malformed `inputs:`/`workflow_call`
   # block, but says nothing about whether the probe logic itself detects a

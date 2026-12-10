@@ -1,0 +1,136 @@
+name: Renovate
+
+# Self-hosted Renovate: the same binary the Renovate App runs, from a workflow,
+# reading the repo's own `renovate.json`. It authenticates as whoever owns the
+# token, so its PRs are not created by `github-actions[bot]` and the org's
+# "Actions cannot create pull requests" policy does not apply.
+#
+# The token must read the private `@gmi/*` packages and open PRs;
+# `GITHUB_TOKEN` can do neither.
+#
+# The caller owns the triggers and the concurrency group. The preset's own
+# `schedule` decides what Renovate opens, and GitHub starts a cron hours late,
+# so pick one that still lands inside that window. A `pull_request` trigger on
+# `renovate.json` and the caller file is always a dry run, and fails on a config
+# Renovate rejects.
+#
+# Called as:
+#
+#   on:
+#     schedule:
+#       - cron: '13 2 * * *'
+#     workflow_dispatch:
+#       inputs:
+#         dry-run:
+#           type: boolean
+#           default: false
+#     pull_request:
+#       paths: [.github/workflows/renovate.yml, renovate.json]
+#
+#   concurrency:
+#     group: renovate
+#     cancel-in-progress: false
+#
+#   jobs:
+#     renovate:
+#       permissions:
+#         contents: read
+#       uses: GarrettMakesItLLC/ci/.github/workflows/renovate.yml@v1
+#       with:
+#         dry-run: ${{ inputs.dry-run == true }}
+#       secrets: inherit
+
+on:
+  workflow_call:
+    inputs:
+      repositories:
+        description: >
+          Comma-separated `owner/name` list. Empty means the calling repo, and
+          only then does a pull_request run read its config from the PR branch.
+        type: string
+        default: ''
+      renovate-version:
+        description: >
+          Renovate major. Below 43.60.2 the OSV database fails to load, so
+          `osvVulnerabilityAlerts` reads nothing and the run stays green.
+        type: string
+        default: '44'
+      dry-run:
+        description: Write no branches, PRs or dashboard. Always on for pull_request.
+        type: boolean
+        default: false
+      debug-weekday:
+        description: >
+          ISO weekday (1 = Monday) whose runs log at debug, which is the only
+          level that says why a branch inside its window was not created.
+        type: string
+        default: ''
+    secrets:
+      packages-token:
+        description: Token Renovate runs as; also reads `@gmi/*`.
+        required: false
+      GMI_PACKAGES_TOKEN:
+        description: "The org secret by its own name, for `secrets: inherit`. `packages-token` wins when both are set."
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  renovate:
+    name: Renovate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Choose the log level
+        env:
+          DEBUG_WEEKDAY: ${{ inputs.debug-weekday }}
+        run: |
+          level=info
+          if [ -n "$DEBUG_WEEKDAY" ] && [ "$(date -u +%u)" = "$DEBUG_WEEKDAY" ]; then level=debug; fi
+          echo "LOG_LEVEL=$level" >> "$GITHUB_ENV"
+
+      - uses: renovatebot/github-action@39b914146caeff8cd512e61c8992f1d5913af85c # v46.2.5
+        with:
+          token: ${{ secrets.packages-token || secrets.GMI_PACKAGES_TOKEN }}
+          renovate-version: ${{ inputs.renovate-version }}
+          # The action's default regex does not forward LOG_FILE, and without
+          # the log on disk the validation step below has nothing to read.
+          env-regex: '^(?:RENOVATE_\w+|LOG_LEVEL|LOG_FILE|LOG_FILE_LEVEL|GITHUB_COM_TOKEN|NODE_OPTIONS|NO_COLOR|(?:HTTPS?|NO)_PROXY|(?:https?|no)_proxy)$'
+        env:
+          # The container's only shared mount is the action's default
+          # `/tmp:/tmp`, so the log lands there for the host step to read.
+          LOG_FILE: /tmp/renovate-log.ndjson
+          LOG_FILE_LEVEL: info
+          # Empty string is Renovate's "not a dry run".
+          RENOVATE_DRY_RUN: ${{ (github.event_name == 'pull_request' || inputs.dry-run) && 'full' || '' }}
+          RENOVATE_REPOSITORIES: ${{ inputs.repositories || github.repository }}
+          # Otherwise a pull_request run reads the default branch and judges a
+          # `renovate.json` the PR may already have fixed.
+          RENOVATE_BASE_BRANCHES: ${{ github.event_name == 'pull_request' && inputs.repositories == '' && github.head_ref || '' }}
+          RENOVATE_PLATFORM: github
+          # Renovate honours the registry mapping in `.npmrc` but will not
+          # interpolate `${NODE_AUTH_TOKEN}` from a repository file.
+          RENOVATE_HOST_RULES: >-
+            [{"matchHost":"npm.pkg.github.com","hostType":"npm","token":"${{ secrets.packages-token || secrets.GMI_PACKAGES_TOKEN }}"}]
+
+      # Renovate exits 0 on a config-validation failure (a repo result, not a
+      # process error), so the gate is the log, not the exit code. A missing log
+      # fails too: a check that goes quiet without its input proves nothing.
+      - name: Fail on a config-validation result
+        if: always() && github.event_name == 'pull_request'
+        env:
+          LOG: /tmp/renovate-log.ndjson
+        run: |
+          if [ ! -s "$LOG" ]; then
+            echo "::error::$LOG is missing or empty, so this step cannot tell a valid config from a broken one. Check that the Renovate step still forwards LOG_FILE (env-regex) and still mounts /tmp."
+            exit 1
+          fi
+          if grep -q -e '"result":"config-validation"' -e '"validationError"' "$LOG"; then
+            echo "::error::renovate.json failed validation. Renovate reported it and exited 0; the offending entries follow."
+            grep -o -e '"validationError":"[^"]*"' -e '"validationMessage":"[^"]*"' "$LOG" | sort -u | head -20
+            exit 1
+          fi
+          echo "renovate.json resolved and validated"
