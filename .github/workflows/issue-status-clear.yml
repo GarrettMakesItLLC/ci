@@ -21,6 +21,9 @@ name: Clear status labels from closed issues
 
 on:
   workflow_call:
+  # This repo's own issues.
+  issues:
+    types: [closed]
 
 permissions:
   issues: write
