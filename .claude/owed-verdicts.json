@@ -46,6 +46,19 @@
         "from": "2026-12-10T00:00:00Z",
         "issue": "GarrettMakesItLLC/ci#127"
       }
+    },
+    {
+      "id": "v1-release-2026-12-hoisted-workflows",
+      "verdict": "The same Release run, after a consumer has called renovate.yml, release-reconcile.yml and issue-status-clear.yml's sweep path at main's SHA.",
+      "why": "Merged with [no-release] while every private consumer's Actions refused jobs for billing, so no consumer could run the candidate.",
+      "owedFor": [
+        "#130"
+      ],
+      "howToPay": "In a consumer PR pin renovate.yml at main's SHA (its pull_request run is a dry run), then dispatch the reconciler and the sweep from a branch pinned the same way; once green, run Release. Record the run URLs.",
+      "window": {
+        "from": "2026-12-10T00:00:00Z",
+        "issue": "GarrettMakesItLLC/ci#130"
+      }
     }
   ]
 }

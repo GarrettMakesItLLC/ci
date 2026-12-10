@@ -29,7 +29,9 @@ identical across them.
 | `actions/check-dependency-inventory` | composite | Doc-vs-manifest drift check: fails when a direct dependency has no row in a repo's dependency-inventory doc. Manifests scanned, fields checked, workspace-internal prefixes, an allowlist and the doc-match mode are all inputs. An unparseable manifest, or a scan that finds no dependencies (unless `allow-empty: 'true'`), fails. |
 | `actions/cwv-measure` | composite | Pinned local Lighthouse over a route list at a base URL; writes one night's LCP / TBT / CLS record (median of N runs per route). `http2: 'true'` measures through an HTTP/2 front. `local-storage`, `hide-automation`, `abort-url-patterns` and `third-party` measure a consented or denied visitor; `setup-module` measures routes behind a session or fixture API. Measures, never judges. |
 | `actions/cwv-judge` | composite | Fail only on a Core Web Vitals regression that **holds across nights** — over the floor and over a rise factor against the rolling median for N consecutive nights. Too little history passes open and says `insufficient-history`. Per-route allowances with an issue and an expiry; history in an artifact or on a ledger branch. |
-| `.github/workflows/issue-status-clear.yml` | reusable | Strip `status:*` labels when an issue closes. |
+| `.github/workflows/issue-status-clear.yml` | reusable | Strip `status:*` labels when an issue closes (`issues: closed`), or sweep every closed issue (`schedule` / `workflow_dispatch`). |
+| `.github/workflows/renovate.yml` | reusable | Self-hosted Renovate, failing a PR whose `renovate.json` Renovate rejects. |
+| `.github/workflows/release-reconcile.yml` | reusable | Ask production which commit it serves and re-drive a release that never happened. |
 | `.github/workflows/release-cut.yml` | reusable | Cut a release branch from `dev` and open its promotion PR. |
 | `.github/workflows/scheduled-ops.yml` | reusable | Cron-triggered dependency bump PR + stale issue/PR sweep. Takes `GMI_PACKAGES_TOKEN` (via `secrets: inherit`) for a repo on private `@gmi/*` packages. |
 | `.github/workflows/post-deploy-probe.yml` | reusable | Probe a URL set, assert status/headers/body, file an issue on failure. |
@@ -361,6 +363,107 @@ jobs:
       issues: write
     uses: GarrettMakesItLLC/ci/.github/workflows/issue-status-clear.yml@v1
 ```
+
+#### Sweeping instead of clearing per close
+
+A repo that closes issues often enough to care about a billed minute per close calls the same
+workflow on a cron; the trigger picks the path.
+
+```yaml
+# .github/workflows/issue-status-clear.yml
+name: Clear status labels from closed issues
+
+on:
+  schedule:
+    - cron: '40 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: issue-status-clear
+  cancel-in-progress: false
+
+jobs:
+  clear-status:
+    permissions:
+      issues: write
+    uses: GarrettMakesItLLC/ci/.github/workflows/issue-status-clear.yml@v1
+```
+
+### `renovate.yml`: self-hosted Renovate
+
+Needs `GMI_PACKAGES_TOKEN` (via `secrets: inherit`). Inputs: `repositories` (default: the caller),
+`renovate-version` (default `44`), `dry-run`, `debug-weekday`.
+
+```yaml
+# .github/workflows/renovate.yml
+name: Renovate
+
+on:
+  schedule:
+    - cron: '13 2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        type: boolean
+        default: false
+  pull_request:
+    paths: [.github/workflows/renovate.yml, renovate.json]
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    permissions:
+      contents: read
+    uses: GarrettMakesItLLC/ci/.github/workflows/renovate.yml@v1
+    with:
+      dry-run: ${{ inputs.dry-run == true }}
+    secrets: inherit
+```
+
+### `release-reconcile.yml`: re-drive a release that never happened
+
+Reads `<api-url>/health` → `.version` and checks it against `main`'s `v*` tags. Outputs `release`
+and `sha`. The caller job needs `contents: read` and `issues: write`.
+
+| Input | Default | |
+| --- | --- | --- |
+| `api-url` | required | Production API origin. |
+| `require-releasable` | `false` | Count only a served `main` HEAD with a feat/fix/perf/breaking commit since the last tag. |
+| `dispatch-workflow` | empty | Workflow to `gh workflow run -f sha=`; needs the `RELEASE_PAT` secret. |
+| `file-issue` | `true` | File on failure, close on recovery. |
+| `issue-labels` | `ci-failure,type:bug,status:ready,source:agent` | |
+
+```yaml
+# .github/workflows/release-reconcile.yml
+name: Release reconciler
+
+on:
+  schedule:
+    - cron: '47 */4 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: release-reconcile
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    permissions:
+      contents: read
+      issues: write
+    uses: GarrettMakesItLLC/ci/.github/workflows/release-reconcile.yml@v1
+    with:
+      api-url: https://api.example.com
+      dispatch-workflow: release.yml
+    secrets: inherit
+```
+
+A repo with no PAT leaves `dispatch-workflow` empty and calls its own release workflow from a second
+job: `needs: reconcile`, `if: needs.reconcile.outputs.release == 'true'`,
+`uses: ./.github/workflows/release.yml` with `sha: ${{ needs.reconcile.outputs.sha }}`.
 
 ### `post-deploy-probe.yml`: shared availability/header/body monitor
 

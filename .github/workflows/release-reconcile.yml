@@ -1,0 +1,199 @@
+name: Release reconciler
+
+# The safety net for a release that silently never happened. A `release.yml`
+# fired by `deployment_status` never runs when the platform deploys to
+# production and does not finalize that status: production is live, nothing is
+# red and no version is tagged. This asks the API which commit it serves
+# (`<api-url>/health` → `.version`) and reports whether that commit still needs
+# releasing.
+#
+# Re-driving the release takes one of two forms:
+#
+# - `dispatch-workflow: release.yml` plus a `RELEASE_PAT` secret: this runs
+#   `gh workflow run` itself. A dispatch fired with GITHUB_TOKEN starts no run.
+# - no PAT: leave `dispatch-workflow` empty and call the repo's own release
+#   workflow from a second job on the `release` and `sha` outputs.
+#
+# A redundant re-drive is harmless where `release.yml` has a concurrency group
+# and semantic-release no-ops with nothing releasable.
+#
+# Called as (the caller owns the schedule and the concurrency group):
+#
+#   on:
+#     schedule:
+#       - cron: '47 */4 * * *'
+#     workflow_dispatch:
+#
+#   concurrency:
+#     group: release-reconcile
+#     cancel-in-progress: false
+#
+#   jobs:
+#     reconcile:
+#       permissions:
+#         contents: read
+#         issues: write
+#       uses: GarrettMakesItLLC/ci/.github/workflows/release-reconcile.yml@v1
+#       with:
+#         api-url: https://api.example.com
+#         dispatch-workflow: release.yml
+#       secrets: inherit
+
+on:
+  workflow_call:
+    inputs:
+      api-url:
+        description: Production API origin; `/health` is appended.
+        required: true
+        type: string
+      require-releasable:
+        description: >
+          Release only when production serves `main` HEAD and a feat, fix, perf
+          or breaking commit has landed since the latest `v*` tag. Off, any
+          served ancestor of `main` with no `v*` tag counts.
+        type: boolean
+        default: false
+      dispatch-workflow:
+        description: >
+          Workflow file to `gh workflow run` with `-f sha=` when a release is
+          owed. Empty only reports through the outputs.
+        type: string
+        default: ''
+      file-issue:
+        description: File an issue when the check fails, and close it once it passes.
+        type: boolean
+        default: true
+      issue-labels:
+        description: Labels for the failure issue; the first is the dedupe scope.
+        type: string
+        default: 'ci-failure,type:bug,status:ready,source:agent'
+    secrets:
+      RELEASE_PAT:
+        description: Required when `dispatch-workflow` is set.
+        required: false
+    outputs:
+      release:
+        description: "'true' when the served commit still needs releasing."
+        value: ${{ jobs.check.outputs.release }}
+      sha:
+        description: The commit production serves. Set only when `release` is 'true'.
+        value: ${{ jobs.check.outputs.sha }}
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    name: Check production for an unreleased commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Compare the served commit to the tag history
+        id: check
+        env:
+          API_URL: ${{ inputs.api-url }}
+          REQUIRE_RELEASABLE: ${{ inputs.require-releasable }}
+        run: |
+          set -euo pipefail
+          if [ -z "$API_URL" ]; then
+            echo "::error::api-url is empty. Set the repo variable the caller reads it from."
+            exit 1
+          fi
+          health=$(curl -sf --max-time 15 "$API_URL/health") || {
+            echo "::error::Could not reach $API_URL/health"
+            exit 1
+          }
+          version=$(echo "$health" | jq -r '.version // empty')
+          if [ -z "$version" ]; then
+            echo "::error::/health carried no 'version' field."
+            exit 1
+          fi
+          # /health may report a short sha; resolve it against main's history.
+          sha=$(git rev-parse --verify --quiet "${version}^{commit}") || {
+            echo "::error::'$version' (from /health) is not a commit in this repository."
+            exit 1
+          }
+
+          nothing() {
+            echo "$1"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          if [ "$REQUIRE_RELEASABLE" = "true" ]; then
+            # semantic-release tags main HEAD, so only a served HEAD can be
+            # released. A served older commit means a newer promotion is still
+            # deploying.
+            [ "$sha" = "$(git rev-parse HEAD)" ] \
+              || nothing "Production serves $sha, not main HEAD: nothing to reconcile yet."
+            latest=$(git describe --tags --match 'v*' --abbrev=0 "$sha" 2>/dev/null || true)
+            range="${latest:+$latest..}$sha"
+            releasable=$(git log --format='%s%n%b' "$range" \
+              | grep -cE '^(feat|fix|perf)(\(.*\))?!?: |^[a-z]+(\(.*\))?!: |^BREAKING CHANGE' || true)
+            [ "$releasable" -ne 0 ] \
+              || nothing "Production serves $sha; nothing releasable since ${latest:-the start}."
+          else
+            git merge-base --is-ancestor "$sha" HEAD \
+              || nothing "$sha (served version $version) is not an ancestor of main: nothing to reconcile."
+            tag=$(git tag --points-at "$sha" --list 'v*' | head -1)
+            [ -z "$tag" ] || nothing "Production serves $sha, already tagged $tag."
+          fi
+
+          echo "::warning::Production serves $sha, which is not released."
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Re-trigger the release workflow
+        if: inputs.dispatch-workflow != '' && steps.check.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          WORKFLOW: ${{ inputs.dispatch-workflow }}
+          SHA: ${{ steps.check.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::RELEASE_PAT is not set, so $WORKFLOW cannot be re-driven (a dispatch from GITHUB_TOKEN starts no run)."
+            exit 1
+          fi
+          gh workflow run "$WORKFLOW" --repo "$REPO" -f sha="$SHA"
+
+      # A red scheduled run notifies nobody.
+      - name: Write the failure report
+        if: failure() && inputs.file-issue
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "The release reconciler failed, so an unreleased production commit would go unnoticed. The run log names the cause."
+            echo ""
+            echo "Run: $RUN_URL"
+          } > /tmp/failure-report.md
+
+      - name: File or update the issue
+        if: failure() && inputs.file-issue
+        uses: GarrettMakesItLLC/ci/actions/file-failure-issue@v1
+        with:
+          title: Release reconciler is failing
+          body-file: /tmp/failure-report.md
+          labels: ${{ inputs.issue-labels }}
+          token: ${{ github.token }}
+
+      - name: Close the issue once a run succeeds
+        if: success() && inputs.file-issue
+        uses: GarrettMakesItLLC/ci/actions/file-failure-issue@v1
+        with:
+          mode: close
+          title: Release reconciler is failing
+          labels: ${{ inputs.issue-labels }}
+          comment: 'A later run reconciled production against the tags'
+          token: ${{ github.token }}
