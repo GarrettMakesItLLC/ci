@@ -5,8 +5,11 @@ name: Renovate
 # token, so its PRs are not created by `github-actions[bot]` and the org's
 # "Actions cannot create pull requests" policy does not apply.
 #
-# The token must read the private `@gmi/*` packages and open PRs;
-# `GITHUB_TOKEN` can do neither.
+# Two credentials, because they need different scopes. `RENOVATE_TOKEN` is the
+# identity Renovate acts as (contents and pull-request write on every repository
+# it manages). `GMI_PACKAGES_TOKEN` (or `packages-token`) only reads the private
+# `@gmi/*` packages. A caller with no `RENOVATE_TOKEN` runs as the packages
+# token, which then has to open PRs too. `GITHUB_TOKEN` can do neither.
 #
 # The caller owns the triggers and the concurrency group. The preset's own
 # `schedule` decides what Renovate opens, and GitHub starts a cron hours late,
@@ -66,8 +69,11 @@ on:
         type: string
         default: ''
     secrets:
+      RENOVATE_TOKEN:
+        description: Token Renovate runs as. Unset, it runs as the packages token.
+        required: false
       packages-token:
-        description: Token Renovate runs as; also reads `@gmi/*`.
+        description: Token that reads `@gmi/*`.
         required: false
       GMI_PACKAGES_TOKEN:
         description: "The org secret by its own name, for `secrets: inherit`. `packages-token` wins when both are set."
@@ -94,7 +100,7 @@ jobs:
 
       - uses: renovatebot/github-action@39b914146caeff8cd512e61c8992f1d5913af85c # v46.2.5
         with:
-          token: ${{ secrets.packages-token || secrets.GMI_PACKAGES_TOKEN }}
+          token: ${{ secrets.RENOVATE_TOKEN || secrets.packages-token || secrets.GMI_PACKAGES_TOKEN }}
           renovate-version: ${{ inputs.renovate-version }}
           # The action's default regex does not forward LOG_FILE, and without
           # the log on disk the validation step below has nothing to read.

@@ -391,7 +391,9 @@ jobs:
 
 ### `renovate.yml`: self-hosted Renovate
 
-Needs `GMI_PACKAGES_TOKEN` (via `secrets: inherit`). Inputs: `repositories` (default: the caller),
+Needs `GMI_PACKAGES_TOKEN`, which reads `@gmi/*`, and takes `RENOVATE_TOKEN`, the identity
+Renovate opens PRs as (contents and pull-request write); without it Renovate runs as the packages
+token. Both arrive by `secrets: inherit`. Inputs: `repositories` (default: the caller),
 `renovate-version` (default `44`), `dry-run`, `debug-weekday`.
 
 ```yaml
