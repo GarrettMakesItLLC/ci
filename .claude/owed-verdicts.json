@@ -59,6 +59,16 @@
         "from": "2026-12-10T00:00:00Z",
         "issue": "GarrettMakesItLLC/ci#130"
       }
+    },
+    {
+      "id": "self-check-2026-12-refit",
+      "verdict": "One self-check.yml run of main on Actions after the degraded-mode merges.",
+      "why": "Actions refuses every job (billing); the replica reports the probe, apt-get and v1-current jobs NOT-RUN.",
+      "owedFor": [
+        "#136"
+      ],
+      "howToPay": "Actions, Self check, Run workflow on main once Actions runs again. Record the run URL, SHA and conclusion.",
+      "paid": null
     }
   ]
 }
