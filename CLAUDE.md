@@ -1,9 +1,5 @@
 # CLAUDE.md
 
-**Autonomy: autonomous-merge.** Merge to `main` on green CI; CI is the gate. Consumers pin `@v1`, and
-`release.yml` moves that tag automatically once the merged commit's self-check is green — merging is
-what releases (see README and the blast-radius note below).
-
 Shared GitHub Actions for every `GarrettMakesItLLC` repo. `README.md` is the consumer-facing
 contract — read it before changing anything here, because it is what other repos were written
 against.
@@ -16,12 +12,10 @@ staging tier for a shared action. That asymmetry drives every rule below.
 - Consumers pin `@v1`. Never tell one to use `@main`.
 - A backward-compatible change moves the `v1` tag. A breaking change cuts `v2` and consumers migrate
   deliberately — never repoint `v1` at incompatible behaviour.
-- **`v1` moves on merge, not by hand.** `release.yml` waits for the self-check on the merged commit
-  and then repoints the tag; a change meant for `v2` opts out with `[no-release]` in its merge
-  commit. The `v1 covers main` job in `self-check.yml` fails whenever the tag is behind
-  `.github/workflows/` or `actions/`, so an unreleased fix is red rather than invisible. It has been
-  invisible before: the fix for MuscleBuddy#3946/#3947 sat untagged while two closed issues said it
-  had shipped and the consumer went on running the pre-fix revision (MuscleBuddy#5764).
+- **Merging is what releases.** `release.yml` waits for the self-check on the merged commit and then
+  repoints `v1`; a change meant for `v2` opts out with `[no-release]` in its merge commit. The
+  `v1 covers main` job in `self-check.yml` fails whenever the tag is behind `.github/workflows/` or
+  `actions/`, so an unreleased fix is red rather than invisible.
 - Adding a required input is breaking. Adding an optional input with a default is not.
 - **Adding a permission to a reusable workflow (top-level or job) is breaking.** A called workflow
   cannot exceed its caller's permission ceiling, so every caller lacking it fails at
@@ -53,9 +47,8 @@ The consumers are the integration tests; the unit cases for the node-backed acti
 ```
 
 Validate against the canary consumer, RedThreadEvents (README § Releasing), by pointing its workflow
-at the commit SHA in a PR and letting its CI run. A tag moved on an unproven commit breaks four repos simultaneously, so that
-validation belongs **before the merge** — merging is what releases now, and there is no gap
-afterwards in which to have second thoughts.
+at the commit SHA in a PR and letting its CI run. A tag moved on an unproven commit breaks every consumer at once, so that
+validation belongs **before the merge**.
 
 ### When Actions is down
 
