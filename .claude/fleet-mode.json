@@ -1,7 +1,7 @@
 {
-  "mode": "normal",
+  "mode": "degraded",
   "issue": "GarrettMakesItLLC/ci#82",
   "authorized_by": "garrett",
-  "since": "2026-10-01",
+  "since": "2026-12-22",
   "owedVerdicts": ".claude/owed-verdicts.json"
 }
